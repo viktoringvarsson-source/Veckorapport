@@ -573,7 +573,7 @@
     
 
   <div class="hint">
-    Tryck på “Lägg till bild” för att välja en bild ur albumet eller ta ett nytt foto. Tryck på miniatyren för att visa bilden i full storlek.
+    Tryck på “Lägg till bild” för att välja från bildbiblioteket eller ta ett nytt foto. Tryck på miniatyren för att visa bilden i full storlek.
     Text och bilder sparas automatiskt på den här enheten så att du kan fortsätta nästa dag. Med “Spara rapport” får du dessutom en redigerbar HTML-kopia med allt inbakat, och “Dela rapport” kan skicka samma redigerbara fil till andra.
   </div>
 </main>
@@ -641,16 +641,46 @@ async function handlePhoto(event, day, nr) {
   const file = event.target.files && event.target.files[0];
   if (!file) return;
 
-  const reader = new FileReader();
-  reader.onload = async e => {
-    const dataUrl = e.target.result;
-    const thumb = document.getElementById(`thumb-${day}-${nr}`);
-    const slot = document.getElementById(`slot-${day}-${nr}`);
-    thumb.src = dataUrl;
-    slot.classList.add("has-image");
-    await dbSet(`photo-${day}-${nr}`, dataUrl);
-  };
-  reader.readAsDataURL(file);
+  try {
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+
+    img.onload = async () => {
+      try {
+        const maxSide = 1400;
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        const scale = Math.min(1, maxSide / Math.max(w, h));
+        w = Math.max(1, Math.round(w * scale));
+        h = Math.max(1, Math.round(h * scale));
+
+        const canvas = document.createElement("canvas");
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, w, h);
+
+        const dataUrl = canvas.toDataURL("image/jpeg", 0.82);
+        const thumb = document.getElementById(`thumb-${day}-${nr}`);
+        const slot = document.getElementById(`slot-${day}-${nr}`);
+
+        thumb.src = dataUrl;
+        slot.classList.add("has-image");
+        await dbSet(`photo-${day}-${nr}`, dataUrl);
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      alert("Bilden kunde inte läsas. Prova en annan bild.");
+    };
+
+    img.src = objectUrl;
+  } catch (e) {
+    alert("Det gick inte att lägga in bilden. Prova igen.");
+  }
 }
 
 async function removePhoto(day, nr) {
@@ -764,34 +794,11 @@ async function makeEditableHTML() {
   // Remove any previously embedded report state.
   source = source.replace(/<script id="embedded-report-state">[\s\S]*?<\/script>/g, "");
 
-  // Inject state at the end of the file AND apply it immediately when the shared file is opened.
-  // This is important for e-mail attachments: loadState() has already run by the time this block executes.
-  const safeJson = JSON.stringify(payload).replace(/</g, "\\u003c");
-  const injection = `<script id="embedded-report-state">
-window.__EMBEDDED_REPORT__=${safeJson};
-(async function () {
-  const embedded = window.__EMBEDDED_REPORT__;
-  if (!embedded) return;
-
-  document.getElementById("week").value = embedded.text.week || "";
-  for (let i=1;i<=5;i++) {
-    document.getElementById(\`notes-\${i}\`).value = (embedded.text.notes && embedded.text.notes[i]) || "";
-    document.getElementById(\`other-\${i}\`).value = (embedded.text.other && embedded.text.other[i]) || "";
-    for (let j=1;j<=4;j++) {
-      const val = embedded.photos && embedded.photos[\`photo-\${i}-\${j}\`];
-      if (val) {
-        const thumb = document.getElementById(\`thumb-\${i}-\${j}\`);
-        const slot = document.getElementById(\`slot-\${i}-\${j}\`);
-        thumb.src = val;
-        slot.classList.add("has-image");
-        try { await dbSet(\`photo-\${i}-\${j}\`, val); } catch(e) {}
-      }
-    }
-  }
-  try { localStorage.setItem(STORE_KEY, JSON.stringify(embedded.text)); } catch(e) {}
-})();
-<\/script>`;
-  source = source.replace("</body>", injection + "\n</body>");
+  // Put saved report data in <head>. Then loadState() sees it immediately
+  // when the shared/e-mailed HTML file is opened.
+  const safeJson = JSON.stringify(payload).replace(/</g, "\u003c");
+  const injection = `<script id="embedded-report-state">window.__EMBEDDED_REPORT__=${safeJson};<\/script>`;
+  source = source.replace("</head>", injection + "\n</head>");
   return source;
 }
 
